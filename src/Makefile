@@ -67,7 +67,7 @@ ifeq ($(KEEP), 1)
   HGFLAGS += -keep -lineinfo
 endif
 
-HGFLAGS += $(shell echo "$(PPU_OPTION)" | sed "s/;/ /g")
+HGFLAGS += $(subst ;, ,$(PPU_OPTION))
 
 .PHONY: build clean
 .DEFAULT_GOAL := build
@@ -89,6 +89,20 @@ endif
 
 COMMON_OBJ_FILES := $(COMMON_SRC_FILES:%.cu=${DST_DIR}/%.o)
 BIN_FILES_LIST := all_reduce all_gather broadcast reduce_scatter reduce alltoall alltoallv sendrecv scatter gather hypercube
+
+ifeq ($(MPI), 1)
+COMM_OPS_VERSION_CHECK := '\#include "pccl.h"' '\#if PCCL_VERSION_CODE < PCCL_VERSION(2,3,0)' \
+  '\#error PCCL 2.3.0 required' '\#endif'
+# Pass compiler options on fd 3 and the version check on stdin.
+COMM_OPS_SUPPORTED := $(shell printf '%s\n' '$(subst ','"'"',$(HGFLAGS))' | \
+  (printf '%s\n' $(COMM_OPS_VERSION_CHECK) | "$(HGCC)" -optf /dev/fd/3 -E -o /dev/null /dev/stdin) 3<&0 2>/dev/null && echo 1)
+ifeq ($(COMM_OPS_SUPPORTED), 1)
+  BIN_FILES_LIST += comm_ops
+else
+  $(warning Skipping comm_ops_perf: could not verify PCCL 2.3.0 or later headers)
+endif
+endif
+
 BIN_FILES := $(BIN_FILES_LIST:%=${DST_DIR}/%_perf)
 
 info:
@@ -121,3 +135,16 @@ ${DST_DIR}/%_perf:${DST_DIR}/%.o ${COMMON_OBJ_FILES}  $(TEST_VERIFIABLE_OBJS)
 	@printf "Linking  %-35s > %s\n" $< $@
 	@mkdir -p ${DST_DIR}
 	$(HGCC) -o $@ $^ ${HGLDFLAGS}
+
+ifneq ($(MPI), 1)
+${DST_DIR}/comm_ops_perf:
+	$(error Communicator operations test requires MPI=1)
+else ifneq ($(COMM_OPS_SUPPORTED), 1)
+${DST_DIR}/comm_ops_perf:
+	$(error Communicator operations test requires PCCL 2.3.0 or later headers)
+else
+${DST_DIR}/comm_ops_perf: ${DST_DIR}/comm_ops.o $(TEST_VERIFIABLE_OBJS)
+	@printf "Linking  %-35s > %s\n" $< $@
+	@mkdir -p ${DST_DIR}
+	$(HGCC) -o $@ $^ ${HGLDFLAGS}
+endif
