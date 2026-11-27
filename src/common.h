@@ -352,14 +352,15 @@ extern thread_local int is_main_thread;
 #define PRINT if (is_main_thread) printf
 
 extern int deviceCtaCount;
+extern int deviceImpl;
 
 #if PCCL_VERSION_CODE >= PCCL_VERSION(2,2,0)
-template <typename F>
-testResult_t testLaunchDeviceKernel(F kernel, void* sendbuff, size_t sendoffset, void* recvbuff, size_t recvoffset, size_t count, pcclDataType_t type, pcclRedOp_t op, int root, pcclDevComm* devComm, hggcStream_t stream) {
+template <typename F, typename... ExtraArgs>
+testResult_t testLaunchDeviceKernel(F kernel, void* sendbuff, size_t sendoffset, void* recvbuff, size_t recvoffset, size_t count, pcclDataType_t type, pcclRedOp_t op, int root, pcclDevComm* devComm, hggcStream_t stream, ExtraArgs... extra) {
   if (kernel == nullptr) return testNotImplemented;
   pcclWindow_t sendwin = (pcclWindow_t)sendbuff;
   pcclWindow_t recvwin = (pcclWindow_t)recvbuff;
-  kernel<<<deviceCtaCount, 512, 0, stream>>>(sendwin, sendoffset, recvwin, recvoffset, count, root, *devComm);
+  kernel<<<deviceCtaCount, 512, 0, stream>>>(sendwin, sendoffset, recvwin, recvoffset, count, root, *devComm, extra...);
   return testSuccess;
 }
 
