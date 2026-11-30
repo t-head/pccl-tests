@@ -86,6 +86,17 @@ testResult_t AlltoAllGetDevCommRequirements(int deviceImpl, pcclDevCommRequireme
       reqs->ginSignalCount = deviceCtaCount;
       reqs->ginConnectionType = PCCL_GIN_CONNECTION_FULL;
       return testSuccess;
+    case 5:
+      if (commProperties.ginType == PCCL_GIN_TYPE_NONE) {
+        fprintf(stderr, "This test requires GIN support, but GIN support is not "
+                        "enabled for this communicator.\n");
+        return testInvalidUsage;
+      }
+      reqs->ginContextCount = deviceCtaCount;
+      reqs->worldGinBarrierCount = deviceCtaCount;
+      reqs->ginSignalCount = deviceCtaCount;
+      reqs->ginConnectionType = PCCL_GIN_CONNECTION_FULL;
+      return testSuccess;
     default:
       fprintf(stderr, "ERROR: alltoall device implementation %d is not supported.\n", deviceImpl);
       return testNotImplemented;
@@ -344,6 +355,42 @@ __global__ void HybridAlltoAllKernel(pcclWindow_t sendwin, size_t sendoffset, pc
   bar.sync(pcclCoopCta(), hggc::memory_order_release, pcclGinFenceLevel::Relaxed);
 }
 
+template <typename T>
+__global__ void GinAlltoAllKernelMultiContext(pcclWindow_t sendwin, size_t sendoffset,
+    pcclWindow_t recvwin, size_t recvoffset, size_t count, int root, struct pcclDevComm devComm) {
+  int numCtx = min((int)gridDim.x, (int)devComm.ginContextCount);
+  int myCtx = blockIdx.x % numCtx;
+  int ctaInCtx = blockIdx.x / numCtx;
+  int ctasPerCtx = ((int)gridDim.x - myCtx + numCtx - 1) / numCtx;
+
+  pcclGin gin { devComm, myCtx };
+  unsigned int signalIndex = myCtx;
+  uint64_t signalValue = gin.readSignal(signalIndex);
+
+  pcclGinBarrierSession<pcclCoopCta> bar { pcclCoopCta(), gin, pcclTeamTagWorld(), blockIdx.x };
+  bar.sync(pcclCoopCta(), hggc::memory_order_acquire, pcclGinFenceLevel::Relaxed);
+
+  const size_t size = count * sizeof(T);
+  const size_t base = size / numCtx;
+  const size_t rem = size % numCtx;
+  const size_t sliceSize = base + (myCtx == numCtx - 1 ? rem : 0);
+  const size_t sliceOff = (size_t)myCtx * base;
+
+  int stride = ctasPerCtx * blockDim.x;
+  if (sliceSize > 0) {
+    for (int peer = ctaInCtx + threadIdx.x * ctasPerCtx; peer < devComm.nRanks; peer += stride) {
+      gin.put(pcclTeamWorld(devComm), peer,
+          recvwin, recvoffset + (size_t)devComm.rank * size + sliceOff,
+          sendwin, sendoffset + (size_t)peer * size + sliceOff,
+          sliceSize, pcclGin_SignalInc{signalIndex});
+    }
+  }
+
+  if (ctaInCtx == 0 && sliceSize > 0)
+    gin.waitSignal(pcclCoopCta(), signalIndex, signalValue + devComm.nRanks);
+  gin.flush(pcclCoopCta());
+}
+
 testResult_t AlltoAllRunCollDevice(void* sendwin, size_t sendoffset, void* recvwin, size_t recvoffset,
     size_t count, pcclDataType_t type, pcclRedOp_t op, int root, pcclDevComm* devComm, hggcStream_t stream, int deviceImpl) {
   switch(deviceImpl) {
@@ -369,6 +416,10 @@ testResult_t AlltoAllRunCollDevice(void* sendwin, size_t sendoffset, void* recvw
       return testSuccess;
     case 4:
       TESTCHECK(testLaunchDeviceKernel(SPECIALIZE_KERNEL(HybridAlltoAllKernel, type, op),
+                 sendwin, sendoffset, recvwin, recvoffset, count, type, op, root, devComm, stream));
+      return testSuccess;
+    case 5:
+      TESTCHECK(testLaunchDeviceKernel(SPECIALIZE_KERNEL(GinAlltoAllKernelMultiContext, type, op),
                  sendwin, sendoffset, recvwin, recvoffset, count, type, op, root, devComm, stream));
       return testSuccess;
     default:
