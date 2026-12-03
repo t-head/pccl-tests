@@ -16,7 +16,7 @@ DEVICE_API_GIN_UTILS_DST    := $(DST_DIR)/device_api/gin/utils
 DEVICE_API_GIN_MPI_ENABLED  := $(filter 1,$(MPI))
 # The utils directory comes first so that "common.h" resolves to the GIN
 # harness header and not to the collective framework header in src/.
-DEVICE_API_GIN_EXTRA_INC := -I$(DEVICE_API_GIN_UTILS_SRCDIR) -I$(abspath .)
+DEVICE_API_GIN_EXTRA_INC := -I$(DEVICE_API_GIN_UTILS_DST) -I$(DEVICE_API_GIN_UTILS_SRCDIR) -I$(abspath .)
 
 # GIN kernels accept 1024-thread CTAs. Limit their per-thread vector registers
 # according to the PPU occupancy guideline (512:120, 640:96, 768:80, 1024:60).
@@ -47,6 +47,20 @@ $(DEVICE_API_GIN_CONFIG): FORCE
 	@printf '%s\n' '$(HGCC) $(DEVICE_API_GIN_EXTRA_INC) $(DEVICE_API_GIN_HGFLAGS) $(DEVICE_API_GIN_KERNEL_HGFLAGS)' > $@.tmp
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
+
+# The SET action and native backend identifiers can differ across device headers.
+DEVICE_API_GIN_CAPS := $(DEVICE_API_GIN_UTILS_DST)/gin_capabilities.h
+$(DEVICE_API_GIN_CAPS): FORCE
+	@mkdir -p $(dir $@)
+	@set -e; probe() { \
+	  printf '%s\n' '#include <pccl_device.h>' "static_assert(sizeof($$2) > 0);" > $@.cu; \
+	  if $(HGCC) $(DEVICE_API_GIN_HGFLAGS) -c $@.cu -o /dev/null >$@.$$1.log 2>&1; then enabled=1; else enabled=0; fi; \
+	  echo "#define PCCL_TEST_GIN_HAS_$$1 $$enabled"; \
+	}; { probe SIGNAL_SET pcclxGin_SignalSet; probe TROCE PCCLX_GIN_TYPE_TROCE; } > $@.tmp
+	@cmp -s $@.tmp $@ || mv $@.tmp $@
+	@rm -f $@.tmp $@.cu
+
+DEVICE_API_GIN_UTILS_HDRS += $(DEVICE_API_GIN_CAPS)
 
 $(DEVICE_API_GIN_UTILS_OBJS): $(DEVICE_API_GIN_UTILS_DST)/%.o: $(DEVICE_API_GIN_UTILS_SRCDIR)/%.cu $(DEVICE_API_GIN_UTILS_HDRS) $(DEVICE_API_GIN_CONFIG)
 	@printf "Compiling  %-35s > %s\n" $< $@

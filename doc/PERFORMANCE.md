@@ -176,3 +176,12 @@ To obtain a bus bandwidth which should be independent of the number of ranks _n_
 * AlltoAll: (_n_-1)/_n_
 
 The bus bandwidth should reflect the speed of the hardware bottleneck : ICN link, PCI, QPI, or network.
+
+## Hybrid AlltoAll
+
+With `alltoall_perf -D 4 -R 2`, network CTAs split each remote peer's block
+across the GIN contexts available on every rank, up to eight. Before timing,
+the ranks agree on the minimum available count so their slices and barriers match. Local CTAs copy the blocks for
+peers in the same LSA team. With one granted context, one network CTA covers
+each entire remote block. With a single CTA, it performs both kinds of work.
+Use `-c 1` to verify the output and `--elapsed_type=1` for HGGC event timing.

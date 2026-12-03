@@ -56,6 +56,46 @@ void AlltoAllGetBw(size_t count, int typesize, double sec, double* algBw, double
 }
 
 #if PCCL_VERSION_CODE >= PCCL_VERSION(2,2,0)
+// Reserve up to eight independent GIN queues; the other CTAs copy local peers.
+static __host__ __device__ int hybridNetworkCtas(int ctas) {
+  if (ctas == 1) return 1;
+  return ctas / 2 < 8 ? ctas / 2 : 8;
+}
+
+static thread_local int hybridActiveNetworkCtas;
+
+// Negotiate once on the benchmark communicator, before any timed launch.
+// The send and receive buffers are available as scratch until the first size.
+static testResult_t agreeHybridNetworkCtas(struct threadArgs* args) {
+  if (args->maxbytes == 0) return testInvalidUsage;
+  const unsigned planned = hybridNetworkCtas(deviceCtaCount);
+  for (int i = 0; i < args->nGpus; i++) {
+    HGGCCHECK(hggcSetDevice(args->gpus[i]));
+    const unsigned available = std::min(planned, (unsigned)args->devComms[i].ginContextCount);
+    HGGCCHECK(hggcMemsetAsync(args->sendbuffs[i], available, 1, args->streams[i]));
+  }
+  PCCLCHECK(pcclGroupStart());
+  for (int i = 0; i < args->nGpus; i++) {
+    PCCLCHECK(pcclAllReduce(args->sendbuffs[i], args->recvbuffs[i], 1, pcclUint8, pcclMin,
+                            args->comms[i], args->streams[i]));
+  }
+  PCCLCHECK(pcclGroupEnd());
+
+  for (int i = 0; i < args->nGpus; i++) {
+    HGGCCHECK(hggcSetDevice(args->gpus[i]));
+    HGGCCHECK(hggcStreamSynchronize(args->streams[i]));
+  }
+  uint8_t agreed;
+  HGGCCHECK(hggcSetDevice(args->gpus[0]));
+  HGGCCHECK(hggcMemcpy(&agreed, args->recvbuffs[0], sizeof(agreed), hggcMemcpyDeviceToHost));
+  if (agreed == 0) {
+    PRINT("Hybrid AlltoAll requires at least one GIN context on every rank.\n");
+    return testInvalidUsage;
+  }
+  hybridActiveNetworkCtas = agreed;
+  return testSuccess;
+}
+
 testResult_t AlltoAllGetDevCommRequirements(int deviceImpl, pcclDevCommRequirements* reqs, pcclComm_t comm) {
   if (!reqs || !comm) return testInternalError;
 
@@ -82,8 +122,16 @@ testResult_t AlltoAllGetDevCommRequirements(int deviceImpl, pcclDevCommRequireme
                         "enabled for this communicator.\n");
         return testInvalidUsage;
       }
-      reqs->barrierCount = deviceCtaCount;
-      reqs->ginSignalCount = deviceCtaCount;
+      if (deviceImpl == 4) {
+        const int netCtas = hybridNetworkCtas(deviceCtaCount);
+        reqs->ginContextCount = netCtas;
+        reqs->barrierCount = netCtas;
+        reqs->lsaBarrierCount = deviceCtaCount == 1 ? 1 : deviceCtaCount - netCtas;
+        reqs->ginSignalCount = 1;
+      } else {
+        reqs->barrierCount = deviceCtaCount;
+        reqs->ginSignalCount = deviceCtaCount;
+      }
       reqs->ginConnectionType = PCCL_GIN_CONNECTION_FULL;
       return testSuccess;
     default:
@@ -299,49 +347,54 @@ __global__ void GinAlltoAllKernel(pcclWindow_t sendwin, size_t sendoffset, pcclW
 }
 
 template <typename T>
-__global__ void HybridAlltoAllKernel(pcclWindow_t sendwin, size_t sendoffset, pcclWindow_t recvwin, size_t recvoffset, size_t count, int root, struct pcclDevComm devComm) {
-  int ginContext = 0;
-  unsigned int signalIndex = blockIdx.x;
-  pcclGin gin { devComm, ginContext };
-  uint64_t signalValue = gin.readSignal(signalIndex);
-
-  pcclBarrierSession<pcclCoopCta> bar { pcclCoopCta(), pcclTeamTagWorld(), gin, blockIdx.x };
-  bar.sync(pcclCoopCta(), hggc::memory_order_acquire, pcclGinFenceLevel::Relaxed);
-
-  int tid = threadIdx.x + blockIdx.x*blockDim.x;
-  int nthreads = blockDim.x * gridDim.x;
-
-  pcclTeam world = pcclTeamWorld(devComm);
-  pcclTeam lsa = pcclTeamLsa(devComm);
-  const int startLsa = world.rank - lsa.rank;
-  const int lsaSize  = lsa.nRanks;
-
-  const size_t size = count * sizeof(T);
-  for (int r = tid; r < world.nRanks; r += nthreads) {
-    if (r < startLsa || r >= startLsa + lsaSize) {
-      gin.put(world, r,
-          recvwin, recvoffset + world.rank * size,
-          sendwin, sendoffset + r * size,
-          size, pcclGin_SignalInc{signalIndex});
+__global__ void HybridAlltoAllKernel(pcclWindow_t sendwin, size_t sendoffset, pcclWindow_t recvwin, size_t recvoffset, size_t count, int root, struct pcclDevComm devComm, int netCtas) {
+  const int localStart = hybridNetworkCtas(gridDim.x);
+  const bool network = blockIdx.x < netCtas;
+  // Keep local CTA and barrier indices stable when fewer contexts are granted.
+  if (!network && blockIdx.x < localStart) return;
+  const int group = network ? blockIdx.x : blockIdx.x - localStart;
+  const int groups = network ? netCtas : int(gridDim.x) - localStart;
+  const size_t quotient = count / groups;
+  const size_t remainder = count % groups;
+  const size_t length = quotient + (size_t(group) < remainder);
+  if (length == 0) return;
+  const size_t first = group * quotient + (size_t(group) < remainder ? size_t(group) : remainder);
+  const pcclTeam world = pcclTeamWorld(devComm);
+  const pcclTeam local = pcclTeamLsa(devComm);
+  const int firstLocal = world.rank - local.rank;
+  if (network) {
+    pcclGin gin { devComm, group };
+    constexpr pcclGinSignal_t signal = 0;
+    const uint64_t initial = gin.readSignal(signal);
+    pcclBarrierSession<pcclCoopCta> bar { pcclCoopCta(), pcclTeamTagWorld(), gin, group };
+    bar.sync(pcclCoopCta(), hggc::memory_order_acquire, pcclGinFenceLevel::Relaxed);
+    for (int peer = threadIdx.x; peer < world.nRanks; peer += blockDim.x) {
+      if (peer >= firstLocal && peer < firstLocal + local.nRanks) continue;
+      gin.put(world, peer, recvwin, recvoffset + (world.rank * count + first) * sizeof(T),
+              sendwin, sendoffset + (peer * count + first) * sizeof(T),
+              length * sizeof(T), pcclGin_SignalInc{signal});
     }
+    gin.waitSignal(pcclCoopCta(), signal, initial + world.nRanks - local.nRanks);
+    gin.flush(pcclCoopCta());
+    bar.sync(pcclCoopCta(), hggc::memory_order_release, pcclGinFenceLevel::Relaxed);
   }
-
-  T* sendLocal = (T*)pcclGetLocalPointer(sendwin, sendoffset);
-  for (size_t offset = tid; offset < count; offset += nthreads) {
-    for (int lp = 0; lp < lsa.nRanks; lp++) {
-      int wr = startLsa + lp;
-      T* recvPtr = (T*)pcclGetLsaPointer(recvwin, recvoffset, lp);
-      recvPtr[world.rank * count + offset] = sendLocal[wr * count + offset];
+  if (!network || gridDim.x == 1) {
+    pcclLsaBarrierSession<pcclCoopCta> bar { pcclCoopCta(), devComm, local, devComm.lsaBarrier, group };
+    bar.sync(pcclCoopCta(), hggc::memory_order_acquire);
+    for (int lp = 0; lp < local.nRanks; ++lp) {
+      const T* src = (const T*)pcclGetLocalPointer(sendwin, sendoffset) + (firstLocal + lp) * count + first;
+      T* dst = (T*)pcclGetLsaPointer(recvwin, recvoffset, lp) + world.rank * count + first;
+      size_t copied = 0;
+      if ((reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst)) % alignof(uint4) == 0) {
+        const size_t vectors = length / (sizeof(uint4) / sizeof(T));
+        for (size_t i = threadIdx.x; i < vectors; i += blockDim.x)
+          reinterpret_cast<uint4*>(dst)[i] = reinterpret_cast<const uint4*>(src)[i];
+        copied = vectors * (sizeof(uint4) / sizeof(T));
+      }
+      for (size_t i = copied + threadIdx.x; i < length; i += blockDim.x) dst[i] = src[i];
     }
+    bar.sync(pcclCoopCta(), hggc::memory_order_release);
   }
-
-  int numRemotePeers = world.nRanks - lsa.nRanks;
-  int receivingCta = (world.rank % nthreads) / blockDim.x;
-  if (blockIdx.x == receivingCta)
-    gin.waitSignal(pcclCoopCta(), signalIndex, signalValue + numRemotePeers);
-  gin.flush(pcclCoopCta());
-
-  bar.sync(pcclCoopCta(), hggc::memory_order_release, pcclGinFenceLevel::Relaxed);
 }
 
 testResult_t AlltoAllRunCollDevice(void* sendwin, size_t sendoffset, void* recvwin, size_t recvoffset,
@@ -369,7 +422,7 @@ testResult_t AlltoAllRunCollDevice(void* sendwin, size_t sendoffset, void* recvw
       return testSuccess;
     case 4:
       TESTCHECK(testLaunchDeviceKernel(SPECIALIZE_KERNEL(HybridAlltoAllKernel, type, op),
-                 sendwin, sendoffset, recvwin, recvoffset, count, type, op, root, devComm, stream));
+                 sendwin, sendoffset, recvwin, recvoffset, count, type, op, root, devComm, stream, hybridActiveNetworkCtas));
       return testSuccess;
     default:
       fprintf(stderr, "ERROR: alltoall device implementation %d is not supported.\n", deviceImpl);
@@ -449,6 +502,9 @@ void AlltoAllGetBuffSize(size_t *sendcount, size_t *recvcount, size_t *kerNum, s
 
 testResult_t AlltoAllRunTest(struct threadArgs* args, int root, pcclDataType_t type, const char* typeName, pcclRedOp_t op, const char* opName) {
   args->collTest = &alltoAllTest;
+#if PCCL_VERSION_CODE >= PCCL_VERSION(2,2,0)
+  if (deviceImpl == 4) TESTCHECK(agreeHybridNetworkCtas(args));
+#endif
   pcclDataType_t *run_types;
   const char **run_typenames;
   int type_count;
