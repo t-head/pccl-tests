@@ -150,7 +150,9 @@ to see the options available in your build.
   - `-D, --device_implementation <N>` Device-side implementation ID; `0` uses
     the standard collective API. Default: `0`. Values greater than `0`
     require PCCL 2.2 or later and symmetric registration (`-R 2`).
-    Support varies by benchmark.
+    Support varies by benchmark. AlltoAll mode `5` uses multi-context GIN for
+    all peers, with one requested context per CTA (`-V`), and requires full GIN
+    connectivity.
   - `-H, --host_rma_implementation <1>` Use host one-sided RMA
     (`pcclPutSignal`/`pcclWaitSignal`) instead of the built-in collective.
     Supported by sendrecv, alltoall, all_gather, broadcast, gather, and
