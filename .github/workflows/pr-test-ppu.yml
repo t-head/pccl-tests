@@ -186,7 +186,7 @@ jobs:
             cat "$build_output/env_info.json"
 
             echo "######################### $(date +%Y%m%d%H%M%S) Archive build output ##########################"
-            NAS_BUILD_DIR="/mnt/wl_nas/devops/pccl-tests-ci/${{ github.run_id }}/${{ github.run_attempt }}/build_output"
+            NAS_BUILD_DIR="/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/build_output"
             mkdir -p "$NAS_BUILD_DIR"
             tar -czf "$NAS_BUILD_DIR/output_hggcrt13.tar.gz" -C /workspace/source output_hggcrt13
             cp "$build_output/env_info.json" "$NAS_BUILD_DIR/"
@@ -226,7 +226,7 @@ jobs:
             git config --global --add safe.directory '*'
 
             echo "######################### $(date +%Y%m%d%H%M%S) Restore build output ##########################"
-            NAS_BUILD_DIR="/mnt/wl_nas/devops/pccl-tests-ci/${{ github.run_id }}/${{ github.run_attempt }}/build_output"
+            NAS_BUILD_DIR="/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/build_output"
             mkdir -p /workspace/source
             tar -xzf "$NAS_BUILD_DIR/output_hggcrt13.tar.gz" -C /workspace/source
 
@@ -245,7 +245,7 @@ jobs:
             TEST_EXIT_CODE=$?
             set -e
 
-            NAS_RESULT_DIR="/mnt/wl_nas/devops/pccl-tests-ci/${{ github.run_id }}/${{ github.run_attempt }}/results/${{ matrix.test_script }}"
+            NAS_RESULT_DIR="/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/${{ matrix.test_script }}"
             mkdir -p "$NAS_RESULT_DIR"
             cp test-results.xml "$NAS_RESULT_DIR/" 2>/dev/null || true
             exit "$TEST_EXIT_CODE"
@@ -334,7 +334,7 @@ jobs:
             TEST_EXIT_CODE=$?
             set -e
 
-            NAS_RESULT_DIR="/mnt/wl_nas/devops/pccl-tests-ci/${{ github.run_id }}/${{ github.run_attempt }}/results/notsm_run_common_test"
+            NAS_RESULT_DIR="/mnt/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results/notsm_run_common_test"
             mkdir -p "$NAS_RESULT_DIR"
             cp test-results.xml "$NAS_RESULT_DIR/" 2>/dev/null || true
             exit "$TEST_EXIT_CODE"
@@ -355,7 +355,7 @@ jobs:
           path: pccl-tests
       - name: Display test summary
         run: |
-          NAS_RESULT_DIR="/wl_nas/devops/pccl-tests-ci/${{ github.run_id }}/${{ github.run_attempt }}/results"
+          NAS_RESULT_DIR="/wl_nas/devops/${{ github.run_id }}-${{ github.run_attempt }}/results"
           if [ -d "$NAS_RESULT_DIR" ]; then
             python3 pccl-tests/.github/workflows/scripts/display-test-summary.py "$NAS_RESULT_DIR"/*/test-results.xml
           else
