@@ -176,3 +176,11 @@ To obtain a bus bandwidth which should be independent of the number of ranks _n_
 * AlltoAll: (_n_-1)/_n_
 
 The bus bandwidth should reflect the speed of the hardware bottleneck : ICN link, PCI, QPI, or network.
+
+## Hybrid AlltoAll
+
+With `alltoall_perf -D 4 -R 2`, each remote peer's block is split across
+the GIN contexts reported by PCCL, up to the number of CTAs. The benchmark
+uses PCCL's default context request. CTAs sharing a context distribute the
+remote peers among themselves. All CTAs copy data for peers in the local LSA
+team. Use `-c 1` to verify the output and `--elapsed_type=1` for HGGC event timing.

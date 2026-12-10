@@ -130,42 +130,41 @@ __global__ void IcnAlltoAllKernel(pcclWindow_t sendwin, size_t sendoffset, pcclW
   bar.sync(pcclCoopCta(), hggc::memory_order_release);
 }
 
-template <typename T>
-__global__ void IcnAlltoAllKernelOptimized(pcclWindow_t sendwin, size_t sendoffset, pcclWindow_t recvwin, size_t recvoffset, size_t count, int root, struct pcclDevComm devComm) {
-  pcclLsaBarrierSession<pcclCoopCta> bar { pcclCoopCta(), devComm, pcclTeamLsa(devComm), devComm.lsaBarrier, blockIdx.x };
-  bar.sync(pcclCoopCta(), hggc::memory_order_acquire);
-
-  using TN = typename VectorTypeMapping<T>::Type;
+template <typename T, typename TN>
+__device__ void AlltoAllLsaVecImpl(pcclWindow_t sendwin, size_t sendoffset, pcclWindow_t recvwin, size_t recvoffset,
+    size_t count, int worldRank, int startLsa, int lsaSize, int tid, int nthreads) {
   constexpr int VECTOR_FACTOR = sizeof(TN) / sizeof(T);
   constexpr int UNROLL_FACTOR = 128/sizeof(TN);
   constexpr int PEER_UNROLL = 2;
 
-  int rank = devComm.rank, nRanks = devComm.nRanks;
-  int tid = threadIdx.x + blockDim.x * blockIdx.x;
-  int nthreads = blockDim.x * gridDim.x;
+  T* sendPtr = (T*)pcclGetLocalPointer(sendwin, sendoffset);
+  T* recvPtr = (T*)pcclGetLocalPointer(recvwin, recvoffset);
 
-  T* sendPtr = (T*)pcclGetLsaPointer(sendwin, sendoffset, rank);
-
+  // alignment check: can we use vectorized operations?
   bool canVectorize = (sizeof(TN) > sizeof(T)) &&
                       (reinterpret_cast<uintptr_t>(sendPtr) % sizeof(TN) == 0) &&
+                      (reinterpret_cast<uintptr_t>(recvPtr) % sizeof(TN) == 0) &&
                       ((count * sizeof(T)) % sizeof(TN) == 0);
 
   if (canVectorize) {
     size_t vector_count = count / VECTOR_FACTOR;
     int elements_per_iteration = nthreads * UNROLL_FACTOR;
 
+    // process aligned vectorized elements without bounds checks
     size_t aligned_vector_count = (vector_count / elements_per_iteration) * elements_per_iteration;
     for (size_t base_offset = tid; base_offset < aligned_vector_count; base_offset += elements_per_iteration) {
-      for (int peerBase = 0; peerBase < nRanks; peerBase += PEER_UNROLL) {
-        int peersInGroup = min(PEER_UNROLL, nRanks - peerBase);
+      // unroll a limited number of peers at a time
+      for (int peerBase = 0; peerBase < lsaSize; peerBase += PEER_UNROLL) {
+        int peersInGroup = min(PEER_UNROLL, lsaSize - peerBase);
 
         #pragma unroll
         for (int p = 0; p < peersInGroup; p++) {
-          int peer = peerBase + p;
-          TN* sendVecPtr = (TN*)(sendPtr + peer * count);
-          TN* recvVecPtr = (TN*)((T*)pcclGetLsaPointer(recvwin, recvoffset, peer) + rank * count);
+          int lp = peerBase + p;
+          TN* sendVecPtr = (TN*)(sendPtr + (size_t)(startLsa + lp) * count);
+          TN* recvVecPtr = (TN*)((T*)pcclGetLsaPointer(recvwin, recvoffset, lp) + (size_t)worldRank * count);
           TN values[UNROLL_FACTOR];
 
+          // split load/store into separate loops for better overlap and ILP
           #pragma unroll
           for (int i = 0; i < UNROLL_FACTOR; i++) {
             size_t offset = base_offset + i * nthreads;
@@ -180,25 +179,34 @@ __global__ void IcnAlltoAllKernelOptimized(pcclWindow_t sendwin, size_t sendoffs
       }
     }
 
+    // handle remaining vectorized elements that didn't fit in aligned chunks
     for (size_t base_offset = aligned_vector_count + tid; base_offset < vector_count; base_offset += nthreads) {
-      for (int peer = 0; peer < nRanks; peer++) {
-        TN* sendVecPtr = (TN*)(sendPtr + peer * count);
-        TN* recvVecPtr = (TN*)((T*)pcclGetLsaPointer(recvwin, recvoffset, peer) + rank * count);
+      for (int lp = 0; lp < lsaSize; lp++) {
+        TN* sendVecPtr = (TN*)(sendPtr + (size_t)(startLsa + lp) * count);
+        TN* recvVecPtr = (TN*)((T*)pcclGetLsaPointer(recvwin, recvoffset, lp) + (size_t)worldRank * count);
         recvVecPtr[base_offset] = sendVecPtr[base_offset];
       }
     }
-
-    size_t scalar_start = vector_count * VECTOR_FACTOR;
-    for (size_t offset = scalar_start + tid; offset < count; offset += nthreads) {
-      for (int peer = 0; peer < nRanks; peer++) {
-        T value = sendPtr[peer * count + offset];
-        T* recvPtr = (T*)pcclGetLsaPointer(recvwin, recvoffset, peer);
-        recvPtr[rank * count + offset] = value;
+  } else {
+    // simple scalar fallback for unaligned data (identical to simple kernel)
+    for (size_t offset = tid; offset < count; offset += nthreads) {
+      for (int lp = 0; lp < lsaSize; lp++) {
+        T* recvPtr = (T*)pcclGetLsaPointer(recvwin, recvoffset, lp);
+        recvPtr[(size_t)worldRank * count + offset] = sendPtr[(size_t)(startLsa + lp) * count + offset];
       }
     }
-  } else {
-    AlltoAllScalarImpl<T>(sendwin, sendoffset, recvwin, recvoffset, count, rank, nRanks, tid, nthreads);
   }
+}
+
+template <typename T>
+__global__ void IcnAlltoAllKernelOptimized(pcclWindow_t sendwin, size_t sendoffset, pcclWindow_t recvwin, size_t recvoffset, size_t count, int root, struct pcclDevComm devComm) {
+  pcclLsaBarrierSession<pcclCoopCta> bar { pcclCoopCta(), devComm, pcclTeamLsa(devComm), devComm.lsaBarrier, blockIdx.x };
+  bar.sync(pcclCoopCta(), hggc::memory_order_acquire);
+
+  int tid = threadIdx.x + blockDim.x * blockIdx.x;
+  int nthreads = blockDim.x * gridDim.x;
+  AlltoAllLsaVecImpl<T, typename VectorTypeMapping<T>::Type>(sendwin, sendoffset, recvwin, recvoffset,
+      count, devComm.rank, 0, devComm.nRanks, tid, nthreads);
 
   bar.sync(pcclCoopCta(), hggc::memory_order_release);
 }
@@ -310,10 +318,15 @@ __global__ void GinAlltoAllKernel(pcclWindow_t sendwin, size_t sendoffset, pcclW
 }
 
 template <typename T>
-__global__ void HybridAlltoAllKernel(pcclWindow_t sendwin, size_t sendoffset, pcclWindow_t recvwin, size_t recvoffset, size_t count, int root, struct pcclDevComm devComm) {
-  int ginContext = 0;
-  unsigned int signalIndex = blockIdx.x;
-  pcclGin gin { devComm, ginContext };
+__global__ void __launch_bounds__(512) HybridAlltoAllKernel(pcclWindow_t sendwin, size_t sendoffset, pcclWindow_t recvwin, size_t recvoffset, size_t count, int root, struct pcclDevComm devComm) {
+  // Requires gridDim.x >= ginContextCount to use all available GIN devices
+  int numCtx = min((int)gridDim.x, (int)devComm.ginContextCount);
+  int myCtx = blockIdx.x % numCtx;
+  int ctaInCtx = blockIdx.x / numCtx;
+  int ctasPerCtx = ((int)gridDim.x - myCtx + numCtx - 1) / numCtx;
+
+  pcclGin gin { devComm, myCtx };
+  unsigned int signalIndex = myCtx;
   uint64_t signalValue = gin.readSignal(signalIndex);
 
   pcclBarrierSession<pcclCoopCta> bar { pcclCoopCta(), pcclTeamTagWorld(), gin, blockIdx.x };
@@ -327,28 +340,33 @@ __global__ void HybridAlltoAllKernel(pcclWindow_t sendwin, size_t sendoffset, pc
   const int startLsa = world.rank - lsa.rank;
   const int lsaSize  = lsa.nRanks;
 
+  /* handle remote peers (i.e., non-LSA) using GIN */
   const size_t size = count * sizeof(T);
-  for (int r = tid; r < world.nRanks; r += nthreads) {
-    if (r < startLsa || r >= startLsa + lsaSize) {
-      gin.put(world, r,
-          recvwin, recvoffset + world.rank * size,
-          sendwin, sendoffset + r * size,
-          size, pcclGin_SignalInc{signalIndex});
+  const size_t base = size / numCtx;
+  const size_t rem = size % numCtx;
+  const size_t sliceSize = base + (myCtx == numCtx - 1 ? rem : 0);
+  const size_t sliceOff = (size_t)myCtx * base;
+
+  int stride = ctasPerCtx * blockDim.x;
+  if (sliceSize > 0) {
+    for (int r = ctaInCtx + threadIdx.x*ctasPerCtx; r < world.nRanks; r += stride) {
+      if (r < startLsa || r >= startLsa + lsaSize) {
+        gin.put(world, r,
+            recvwin, recvoffset + (size_t)world.rank * size + sliceOff,
+            sendwin, sendoffset + (size_t)r * size + sliceOff,
+            sliceSize,
+            pcclGin_SignalInc{signalIndex});
+      }
     }
   }
 
-  T* sendLocal = (T*)pcclGetLocalPointer(sendwin, sendoffset);
-  for (size_t offset = tid; offset < count; offset += nthreads) {
-    for (int lp = 0; lp < lsa.nRanks; lp++) {
-      int wr = startLsa + lp;
-      T* recvPtr = (T*)pcclGetLsaPointer(recvwin, recvoffset, lp);
-      recvPtr[world.rank * count + offset] = sendLocal[wr * count + offset];
-    }
-  }
+  /* handle local peers with LSA */
+  AlltoAllLsaVecImpl<T, uint4>(sendwin, sendoffset, recvwin, recvoffset, count, world.rank, startLsa, lsaSize, tid, nthreads);
 
+  // This context receives numRemotePeers increments; all CTAs sharing this context share
+  // the same signal, so a single CTA waiter is enough
   int numRemotePeers = world.nRanks - lsa.nRanks;
-  int receivingCta = (world.rank % nthreads) / blockDim.x;
-  if (blockIdx.x == receivingCta)
+  if (ctaInCtx == 0 && sliceSize > 0)
     gin.waitSignal(pcclCoopCta(), signalIndex, signalValue + numRemotePeers);
   gin.flush(pcclCoopCta());
 

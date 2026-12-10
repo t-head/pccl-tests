@@ -11,6 +11,8 @@
 #include "pccl_device.h"
 #include "args.h"
 
+#include "gin_capabilities.h"
+
 typedef struct {
   pcclDevComm dcomm;
   void* devBuf;
