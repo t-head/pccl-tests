@@ -7,7 +7,7 @@
 
 set -e
 
-ppu_archs="ppu_10,ppu_15"
+ppu_archs=""
 hggcrt_version=12
 use_mpi=0
 rebuild=0
@@ -25,7 +25,7 @@ function usage
 Usage: ./$(basename "$0") [OPTIONS]
 
 Options:
-    --ppu_archs <string>      Specify the PPU Archs, any combination of (ppu_10|ppu_15). (default: ppu_10,ppu_15)
+    --ppu_archs <string>      Specify the PPU Archs, comma-separated (e.g. ppu_10,ppu_15). (default: all-ppu)
     --build_type <string>     Symbol control. rel_sym: release with some symbols. dbg: debug version. (default: rel_sym)
     --use_mpi                 Specify to build multi-process pccl-tests. (boolean flag)
     --rebuild                 Specify to make clean and remove build directory before building pccl-tests. (boolean flag)
@@ -44,36 +44,40 @@ function build_test
     if [ $rebuild -eq 1 ]; then
         make clean
     fi
+    local build_cmd=(make)
     if [ $cpu_num -gt 0 ]; then
-        build_cmd_str="make -j${cpu_num}"
+        build_cmd+=(-j"${cpu_num}")
     else
-        build_cmd_str="make -j"
+        build_cmd+=(-j)
     fi
     if [ $dry_run -eq 1 ]; then
-        build_cmd_str="${build_cmd_str} --dry-run"
+        build_cmd+=(--dry-run)
     fi
-    build_cmd_str="${build_cmd_str} src.build PPU_ARCHS=${ppu_archs}"
+    build_cmd+=(src.build)
+    if [[ -n "${ppu_archs}" ]]; then
+        build_cmd+=("PPU_ARCHS=${ppu_archs}")
+    fi
     if [ $use_mpi -eq 1 ]; then
-        build_cmd_str="${build_cmd_str} MPI=1"
+        build_cmd+=(MPI=1)
     fi
     if [ $keep -eq 1 ]; then
-        build_cmd_str="${build_cmd_str} KEEP=1"
+        build_cmd+=(KEEP=1)
     fi
     if [[ $build_type == "dbg" ]]; then
-        build_cmd_str="${build_cmd_str} DEBUG=1"
+        build_cmd+=(DEBUG=1)
     fi
     if [ $verbose -eq 1 ]; then
-        build_cmd_str="${build_cmd_str} VERBOSE=1"
+        build_cmd+=(VERBOSE=1)
     fi
     if [ $disable_hgpti -eq 1 ]; then
-        build_cmd_str="${build_cmd_str} DISABLE_HGPTI=1"
+        build_cmd+=(DISABLE_HGPTI=1)
     fi
     if [ "$ppu_option" != "" ]; then
-        build_cmd_str="${build_cmd_str} PPU_OPTION=${ppu_option}"
+        build_cmd+=("PPU_OPTION=${ppu_option}")
     fi
 
     # build command executing
-    $build_cmd_str
+    "${build_cmd[@]}"
 }
 
 while [[ $# -ge 1 ]]
