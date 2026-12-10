@@ -6,8 +6,6 @@
 # See LICENSE.txt for license information
 #
 
-# PPU_ARCHS can be any combination of ppu_10,ppu_15
-PPU_ARCHS ?= ppu_10,ppu_15
 VERBOSE ?= 0
 DEBUG ?= 0
 PPU_SDK ?= /usr/local/PPU_SDK
@@ -38,12 +36,9 @@ else
   HGLDFLAGS += $(HGGCRT_LDFLAG) -lpccl -lpthread
 endif
 
-define append_arch
-$(eval HGFLAGS += -arch=$(1))
-endef
-
-SPLIT_ARCHS = $(shell echo $(PPU_ARCHS) | tr ',' ' ')
-TMP := $(foreach arch,$(SPLIT_ARCHS), $(call append_arch,$(arch)))
+PPU_ARCHS := all-ppu
+PPU_ARCH_FLAGS := $(addprefix -arch=,$(shell echo "$(PPU_ARCHS)" | tr ',' ' '))
+HGFLAGS += $(PPU_ARCH_FLAGS)
 
 ifeq ($(DEBUG), 0)
   HGFLAGS += -O3 -dopt 3
