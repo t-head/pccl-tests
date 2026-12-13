@@ -8,6 +8,7 @@
 #ifndef __COMMON_H__
 #define __COMMON_H__
 
+#define PCCL_TESTS_VERSION "2.3.0"
 #include "pccl.h"
 #if PCCL_VERSION_CODE >= PCCL_VERSION(2,2,0)
 #include "pccl_device.h"
