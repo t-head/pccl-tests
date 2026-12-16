@@ -143,7 +143,7 @@ jobs:
         id: ppu-build
         uses: t-head/ci-infra/cluster-run@main
         with:
-          image: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
+          image: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
           nnodes: 0
           nproc_per_node: 8
           node_selector: "board-type=ZW-M890P"
@@ -175,7 +175,7 @@ jobs:
             import sys
 
             info = {
-                "docker_image": "download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123",
+                "docker_image": "download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210",
                 "config_name": "ubuntu24_hggcrt13",
                 "python_version": sys.version,
                 "ppu_sdk": os.environ.get("PPU_SDK", ""),
@@ -211,7 +211,7 @@ jobs:
         id: ppu-test
         uses: t-head/ci-infra/cluster-run@main
         with:
-          image: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
+          image: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
           nnodes: 0
           nproc_per_node: 8
           node_selector: "board-type=ZW-M890P"
@@ -299,7 +299,7 @@ jobs:
         id: ppu-test-notsm
         uses: t-head/ci-infra/cluster-run@main
         with:
-          image: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
+          image: download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
           nnodes: 0
           nproc_per_node: 8
           node_selector: "board-type=ZW-M890P"
