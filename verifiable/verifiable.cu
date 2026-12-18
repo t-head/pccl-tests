@@ -8,6 +8,14 @@
 #include <unistd.h>
 #include <cstring>
 
+#if !defined(HAVE_SDK_HEADER_REFACTOR)
+  #if __has_include(<sail/cooperative_groups.h>)
+    #define HAVE_SDK_HEADER_REFACTOR 1
+  #else
+    #define HAVE_SDK_HEADER_REFACTOR 0
+  #endif
+#endif
+
 using std::size_t;
 using std::int8_t;
 using std::int16_t;
@@ -111,15 +119,27 @@ namespace {
 
   template<>
   __host__ __device__ __ppu_bfloat16 castTo<__ppu_bfloat16>(float x) {
-    return __float2bfloat16(x);
+    #if HAVE_SDK_HEADER_REFACTOR
+      return __hg_float2bfloat16(x);
+    #else
+      return __float2bfloat16(x);
+    #endif
   }
   template<>
   __host__ __device__ __ppu_bfloat16 castTo<__ppu_bfloat16>(double x) {
-    return __double2bfloat16(x);
+    #if HAVE_SDK_HEADER_REFACTOR
+      return __hg_double2bfloat16(x);
+    #else
+      return __double2bfloat16(x);
+    #endif
   }
   template<>
   __host__ __device__ __ppu_bfloat16 castTo<__ppu_bfloat16>(uint64_t x) {
-    return __double2bfloat16((double)x);
+    #if HAVE_SDK_HEADER_REFACTOR
+      return __hg_double2bfloat16((double)x);
+    #else
+      return __double2bfloat16((double)x);
+    #endif
   }
 
   template<>
