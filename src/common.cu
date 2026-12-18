@@ -18,6 +18,7 @@
 #include <limits.h>
 #include <errno.h>
 #include "common.h"
+#include "pccl_tests_git_version.h"
 #ifndef DISABLE_HGPTI
 #include "hgpti_common.h"
 #endif
@@ -1702,6 +1703,8 @@ testResult_t run() {
 #endif
   is_main_thread = (proc == 0) ? 1 : 0;
 
+  PRINT("# pccl-tests version %s (%s) pccl-headers=%d pccl-library=%d\n",
+        PCCL_TESTS_VERSION, PCCL_TESTS_GIT_VERSION, PCCL_VERSION_CODE, test_pcclVersion);
   PRINT("# nThread %d nGpus %d minBytes %ld maxBytes %ld offset <%ld>/<%ld> step: %ld(%s) warmup iters: %d "
       "iters: %d redop: %s validation: %d single_test: %d test_buffer_kind: %s elapsed_type: %s average: %s register: %d\n",
       nThreads, nGpus, minBytes, maxBytes, sendbuff_offset, recvbuff_offset, (randomSizeNum>0)?randomSizeNum:((stepFactor > 1)?stepFactor:stepBytes),
