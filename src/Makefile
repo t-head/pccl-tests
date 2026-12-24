@@ -74,6 +74,7 @@ HGFLAGS += $(subst ;, ,$(PPU_OPTION))
 
 BUILDDIR ?= ../build
 DST_DIR := $(BUILDDIR)
+GIT_VERSION_FILE := $(BUILDDIR)/obj/include/pccl_tests_git_version.h
 
 FORCE:
 .PHONY: FORCE
@@ -119,6 +120,13 @@ clean:
 	rm -rf ${DST_DIR}
 	rm -f *.o *.s *.hgfb* *.hggci *.lk *.bc a.out* *hggc* *splitter* *host*
 
+$(GIT_VERSION_FILE): FORCE
+	@mkdir -p "$(dir $@)"
+	@version=$$(git -C .. --git-dir=.git describe --dirty --always --exclude '*' 2>/dev/null || echo unknown); \
+	printf '#define PCCL_TESTS_GIT_VERSION "%s"\n' "$$version" > "$@.tmp"
+	@cmp -s "$@.tmp" "$@" || mv "$@.tmp" "$@"
+	@rm -f "$@.tmp"
+
 # GIN device API benchmarks; they add themselves to "build" when MPI=1.
 include device_api/gin/gin.mk
 
@@ -126,10 +134,15 @@ TEST_VERIFIABLE_SRCDIR := ../verifiable
 TEST_VERIFIABLE_BUILDDIR := $(BUILDDIR)/verifiable
 include ../verifiable/verifiable.mk
 
+.PRECIOUS: ${DST_DIR}/%.o
+
 ${DST_DIR}/%.o: %.cu common.h $(TEST_VERIFIABLE_HDRS)
 	@printf "Compiling  %-35s > %s\n" $< $@
 	@mkdir -p ${DST_DIR}
 	$(HGCC) -o $@ $(HGFLAGS) -c $<
+
+${DST_DIR}/common.o: HGFLAGS += -I$(dir $(GIT_VERSION_FILE))
+${DST_DIR}/common.o: $(GIT_VERSION_FILE)
 
 ${DST_DIR}/%_perf:${DST_DIR}/%.o ${COMMON_OBJ_FILES}  $(TEST_VERIFIABLE_OBJS)
 	@printf "Linking  %-35s > %s\n" $< $@
